@@ -4,7 +4,7 @@ Research date is 2026-11-01. This document defines the target and the decisions 
 
 The user wants a complete open-source Linux VST3 instrument. The central workflow is to load a recording, understand its tempo and key, choose or edit slices, perform them through MIDI, change timing and pitch independently, and isolate useful stems inside the plugin. A project must reopen with the same sound. The original editor must remain usable when resized.
 
-The private input is `sample_test.wav`. The requested separation machine is `slicelab-gpu`. Neither the input nor its derived audio belongs in the public repository, release bundle, public screenshots with private metadata, or public test artifacts. This design does not establish that the remote machine is reachable or has the needed GPU capacity.
+The private input is `sample_test.wav` (private, not in the repository). The requested separation machine is `slicelab-gpu`. Neither the input nor its derived audio belongs in the public repository, release bundle, public screenshots with private metadata, or public test artifacts. This design does not establish that the remote machine is reachable or has the needed GPU capacity.
 
 ## Reference inventory and scope
 

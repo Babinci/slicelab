@@ -54,7 +54,7 @@ In Keyboard mode these keys play consecutive notes from the configured root. Tex
 
 ## Separate and mix stems
 
-Click **SEPARATE** to prepare vocals, drums, bass, and other on the configured SSH worker. This installation uses `slicelab-gpu`. The plugin shows progress and enables the stem controls only after all returned audio and checksums pass validation. **CANCEL** requests cancellation; Separate can retry a failed job.
+Click **SEPARATE** to prepare vocals, drums, bass, and other on the configured SSH worker (the SSH alias `slicelab-gpu`, or the one named in `SLICELAB_STEMS_HOST`). The plugin shows progress and enables the stem controls only after all returned audio and checksums pass validation. **CANCEL** requests cancellation; Separate can retry a failed job.
 
 Each stem has a level, **M** mute, and **S** solo. Solo preserves mute choices. With every stem enabled at unity, playback uses the original recording. Other combinations use the aligned separated estimates. All stems off produces silence. Cached stems remain usable without the remote machine. For compressed audio and multichannel files, SliceLab sends a verified float WAV of the exact PCM it loaded so decoder padding cannot shift the returned stems. The source and transport hashes are recorded separately.
 

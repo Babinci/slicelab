@@ -92,7 +92,7 @@ The target is an instrument with MIDI input and stereo audio output, not an inse
 
 ## REAPER validation
 
-REAPER is installed at `/opt/REAPER/reaper`. The local launcher `~/.local/bin/reaper-pipewire` requests 48 kHz with 128-frame production, 64-frame low-latency, and 512-frame mixing modes. The per-user `~/.vst3` directory already contains Vital, and REAPER's VST cache lists it as an instrument. This supports a Linux VST3 workflow, but it does not verify SliceLab until REAPER scans and loads the actual bundle.
+REAPER is installed at `/opt/REAPER/reaper`. A local PipeWire launcher requests 48 kHz with 128-frame production, 64-frame low-latency, and 512-frame mixing modes. The per-user `~/.vst3` directory already contains Vital, and REAPER's VST cache lists it as an instrument. This supports a Linux VST3 workflow, but it does not verify SliceLab until REAPER scans and loads the actual bundle.
 
 Build without installation first, inspect the VST3 bundle and shared-library dependencies, then test installation to a configured per-user VST3 scan path. In REAPER, verify that the plugin appears as an instrument, receives MIDI, makes sound, restores state and samples after save and reopen, reports any latency, and survives editor open and close. Test resize, scale, file chooser, external file drop, waveform gestures, automation, transport start and stop, tempo changes, multiple voices, and multiple instances. Render an offline track and compare timing with playback. Test at the launcher's three buffer settings and with variable callback sizes. The nominal 128-frame interval at 48 kHz is 2.67 ms, a mathematical block duration rather than a measured CPU budget or performance result.
 

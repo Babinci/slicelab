@@ -23,7 +23,7 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parent.parent
 VERIFY = ROOT / "local/verification"
-REAPER = Path("/opt/REAPER/reaper")
+REAPER = Path(os.environ.get("REAPER_BIN", "/opt/REAPER/reaper"))
 MAGIC = struct.pack("<I", 0x21324356)
 
 

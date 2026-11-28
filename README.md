@@ -6,6 +6,14 @@ SliceLab is an independent implementation inspired by sampling workflows. It con
 
 Version 0.1.0 is a Linux testing build. The measured playback limits below remain part of its handoff.
 
+## Download
+
+Tagged releases on the [Releases page](https://github.com/Babinci/slicelab/releases) have a ready-built
+`SliceLab-<version>-linux-x86_64.tar.gz`: the VST3 bundle, the standalone app, `INSTALL.txt`, checksums and the
+licences, with the matching `SliceLab-<version>-source.tar.gz` next to it (AGPL corresponding source). Unpack it and
+copy `SliceLab.vst3` to `~/.vst3/`. Every push is built and tested by GitHub Actions (`.github/workflows/build.yml`).
+
+
 ## Build and install
 
 The Linux adapter builds through [Audio Plugin Coder](https://github.com/Noizefield/audio-plugin-coder), pinned as a submodule, and its pinned JUCE dependency. The currently tested toolchain is x86-64 Ubuntu with GCC 13. Bootstrap requires Git, GCC/G++, pkg-config, Python 3, uv, apt-get, and dpkg-deb. It downloads development packages into this repository without changing system packages.
@@ -32,7 +40,7 @@ Pads have tuning, speed, gain, pan, filter, envelopes, reverse, loop, favorite p
 
 ## Remote stems
 
-The current installation uses the system SSH alias `slicelab-gpu`. The client and remote worker are ordinary Python scripts in `scripts/`. The pinned recipe uses BS-RoFormer, full precision, overlap 8, and three-pass augmentation. It verifies source identity, model/configuration hashes, output checksums, frame counts, channel counts, and processing gain before attaching results. Completed local caches work without the worker.
+Separation runs on a GPU machine you can reach over SSH. SliceLab connects to the SSH alias `slicelab-gpu`: add a `Host slicelab-gpu` entry to `~/.ssh/config`, or set `SLICELAB_STEMS_HOST` to an existing alias before starting your DAW. The client and remote worker are ordinary Python scripts in `scripts/`. The pinned recipe uses BS-RoFormer, full precision, overlap 8, and three-pass augmentation. It verifies source identity, model/configuration hashes, output checksums, frame counts, channel counts, and processing gain before attaching results. Completed local caches work without the worker.
 
 The repository does not contain model weights, credentials, or development recordings. The worker setup and actual model recipe are documented in [the separation report](docs/research/stem-implementation.md). An SSH alias alone does not install the remote inference environment. Separation can contain bleed and artifacts; no claim of perfect separation or a measured universal model winner is made.
 

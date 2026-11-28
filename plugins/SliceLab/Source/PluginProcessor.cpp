@@ -9,6 +9,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <functional>
@@ -1009,7 +1010,12 @@ void SliceLabAudioProcessor::separateStems() {
         if(error.isEmpty() && cancelled()) error="Stem separation cancelled";
         if(error.isEmpty() && !sourceMatches()) error="Source file changed before separation";
         if(error.isEmpty()) {
-            std::vector<std::string> args { "python3",script.getFullPathName().toStdString(),"separate","--input",workerInput.getFullPathName().toStdString(),"--result",result.getFullPathName().toStdString(),"--status",status.getFullPathName().toStdString(),"--host","slicelab-gpu","--quality","best" };
+            // SSH alias of the GPU worker: SLICELAB_STEMS_HOST, else "slicelab-gpu" (set it up in ~/.ssh/config).
+            // Only plain alias characters are accepted, and never a leading '-', so it cannot become an ssh option.
+            const std::string stemsHost=[]{ const char* value=std::getenv("SLICELAB_STEMS_HOST"); const std::string host=value ? value : "";
+                const bool valid=!host.empty() && host[0]!='-' && host.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._@-")==std::string::npos;
+                return valid ? host : std::string("slicelab-gpu"); }();
+            std::vector<std::string> args { "python3",script.getFullPathName().toStdString(),"separate","--input",workerInput.getFullPathName().toStdString(),"--result",result.getFullPathName().toStdString(),"--status",status.getFullPathName().toStdString(),"--host",stemsHost,"--quality","best" };
             std::vector<char*> argv; for(auto& arg:args) argv.push_back(arg.data()); argv.push_back(nullptr);
             posix_spawn_file_actions_t actions; posix_spawn_file_actions_init(&actions);
             posix_spawn_file_actions_addopen(&actions,1,"/dev/null",O_WRONLY,0); posix_spawn_file_actions_addopen(&actions,2,"/dev/null",O_WRONLY,0);

@@ -312,9 +312,11 @@ def main() -> int:
     command.add_argument("--input", required=True, type=Path)
     command.add_argument("--result", required=True, type=Path)
     command.add_argument("--status", required=True, type=Path)
-    command.add_argument("--host", default="slicelab-gpu")
+    command.add_argument("--host", default=os.environ.get("SLICELAB_STEMS_HOST", "slicelab-gpu"))
     command.add_argument("--quality", default="best", choices=("best",))
     args = parser.parse_args()
+    if args.command == "separate" and not re.fullmatch(r"[A-Za-z0-9._@][A-Za-z0-9._@-]*", args.host):
+        parser.error(f"invalid SSH host alias: {args.host!r}")
     def interrupted(_signum, _frame):
         raise Cancelled()
     signal.signal(signal.SIGTERM, interrupted)

@@ -1,0 +1,39 @@
+name: build
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+jobs:
+  linux-vst3:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with: { submodules: recursive, fetch-depth: 0 }
+      - uses: astral-sh/setup-uv@v6
+      - name: Build tools and test media dependencies
+        run: sudo apt-get update -q && sudo apt-get install -y -q ffmpeg ninja-build
+      - name: Bootstrap (downloads dev headers into the repo, no system changes)
+        run: bash scripts/bootstrap-linux.sh
+      - name: Build VST3 and standalone
+        run: SLICELAB_BUILD_JOBS=4 bash scripts/build.sh
+      - name: Tests
+        run: |
+          uv pip install --python .toolchain/bin/python -r requirements-test.txt
+          SLICELAB_BUILD_JOBS=4 bash scripts/test.sh
+      - name: Package (VST3 + standalone + corresponding source, AGPL)
+        run: bash scripts/package.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: slicelab-linux-x86_64
+          path: |
+            release/*.tar.gz
+            local/verification/*.log
+      - name: Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: gh release create "$GITHUB_REF_NAME" release/*.tar.gz --generate-notes --title "SliceLab $GITHUB_REF_NAME"
+    permissions:
+      contents: write
