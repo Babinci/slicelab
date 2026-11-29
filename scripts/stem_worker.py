@@ -95,7 +95,13 @@ def result_key(input_hash: str) -> str:
     return hashlib.sha256(f"{PIPELINE}\n{MODEL_SHA256}\n{CONFIG_SHA256}\n{input_hash}\n".encode()).hexdigest()
 
 
-def validate_manifest(manifest: dict, job_id: str, input_hash: str) -> None:
+def colab_runtime(runtime) -> bool:
+    """A result made by colab/slicelab_stems.ipynb: same pinned model, config, settings and separator version, on a
+    CUDA GPU; torch, FFmpeg and the other libraries are Colab's own and are recorded as they were."""
+    return isinstance(runtime, dict) and runtime.get("runner") == "colab" and runtime.get("audio_separator") == RUNTIME["audio_separator"] and runtime.get("device") == "cuda"
+
+
+def validate_manifest(manifest: dict, job_id: str, input_hash: str, allow_colab: bool = False) -> None:
     expected = {"schema": SCHEMA, "worker_version": "1.2.0", "job_id": job_id, "input_sha256": input_hash, "model": MODEL, "model_sha256": MODEL_SHA256, "config_sha256": CONFIG_SHA256}
     if not isinstance(manifest, dict) or any(manifest.get(k) != v for k, v in expected.items()):
         raise WorkerError("remote result identity does not match the requested model and input")
@@ -104,7 +110,8 @@ def validate_manifest(manifest: dict, job_id: str, input_hash: str) -> None:
             raise WorkerError(f"invalid remote {key}")
     if manifest["channels"] not in (1, 2):
         raise WorkerError("remote output has an unsupported channel count")
-    if manifest.get("runtime") != RUNTIME or manifest.get("settings") != SETTINGS:
+    runtime_ok = manifest.get("runtime") == RUNTIME or (allow_colab and colab_runtime(manifest.get("runtime")))
+    if not runtime_ok or manifest.get("settings") != SETTINGS:
         raise WorkerError("remote runtime or inference settings do not match the pinned recipe")
     files = manifest.get("files")
     if not isinstance(files, dict) or set(files) != set(STEMS):
@@ -223,7 +230,7 @@ def separate(source: Path, result_path: Path, status_path: Path, host: str) -> N
             manifest_path = directory / "manifest.json"
             try:
                 manifest = json.loads(manifest_path.read_text())
-                validate_manifest(manifest, job_id, input_hash)
+                validate_manifest(manifest, job_id, input_hash, allow_colab=True)
                 validate_files(manifest, directory)
             except (OSError, ValueError, WorkerError):
                 manifest = None
@@ -305,9 +312,44 @@ def separate(source: Path, result_path: Path, status_path: Path, host: str) -> N
         snapshot.unlink(missing_ok=True)
 
 
+def import_result(folder: Path, source: Path | None) -> dict:
+    """Copy a verified result folder (from the Colab notebook, or another machine) into the local stem cache, so the
+    plugin's SEPARATE finds it without a GPU worker. Nothing is accepted that the cache check would later reject."""
+    manifest = json.loads((folder / "manifest.json").read_text())
+    input_hash = str(manifest.get("input_sha256"))
+    if not re.fullmatch(r"[a-f0-9]{64}", input_hash):
+        raise WorkerError("manifest has no valid input checksum")
+    job_id = result_key(input_hash)
+    validate_manifest(manifest, job_id, input_hash, allow_colab=True)
+    validate_files(manifest, folder)
+    if source is not None and sha256(source) != input_hash:
+        raise WorkerError("these stems were made from a different file than --input (load the WAV the notebook names)")
+    cache = CACHE.resolve()
+    cache.mkdir(parents=True, exist_ok=True)
+    with (cache / f".{job_id}.lock").open("a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        temporary = Path(tempfile.mkdtemp(prefix=f".{job_id}.", dir=cache))
+        try:
+            for stem in STEMS:
+                shutil.copyfile(folder / manifest["files"][stem]["filename"], temporary / f"{stem}.wav")
+            validate_files(manifest, temporary)
+            atomic_json(temporary / "manifest.json", manifest)
+            target = cache / job_id
+            if target.exists():
+                shutil.rmtree(target)
+            os.replace(temporary, target)
+        except BaseException:
+            shutil.rmtree(temporary, ignore_errors=True)
+            raise
+    return {"state": "imported", "job_id": job_id, "input_sha256": input_hash, "cache": str(cache / job_id), "runner": (manifest.get("runtime") or {}).get("runner", "ssh")}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
+    imported = sub.add_parser("import", help="copy a verified result folder (e.g. from the Colab notebook) into the local cache")
+    imported.add_argument("--from", dest="folder", required=True, type=Path)
+    imported.add_argument("--input", type=Path, help="the audio file you load in SliceLab; checked against the result")
     command = sub.add_parser("separate")
     command.add_argument("--input", required=True, type=Path)
     command.add_argument("--result", required=True, type=Path)
@@ -315,6 +357,13 @@ def main() -> int:
     command.add_argument("--host", default=os.environ.get("SLICELAB_STEMS_HOST", "slicelab-gpu"))
     command.add_argument("--quality", default="best", choices=("best",))
     args = parser.parse_args()
+    if args.command == "import":
+        try:
+            print(json.dumps(import_result(args.folder, args.input), sort_keys=True))
+            return 0
+        except (WorkerError, OSError, ValueError, KeyError, TypeError) as error:
+            print(f"STEM_ERROR: {str(error)[:1500]}", file=sys.stderr)
+            return 1
     if args.command == "separate" and not re.fullmatch(r"[A-Za-z0-9._@][A-Za-z0-9._@-]*", args.host):
         parser.error(f"invalid SSH host alias: {args.host!r}")
     def interrupted(_signum, _frame):

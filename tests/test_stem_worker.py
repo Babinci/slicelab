@@ -2,6 +2,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
@@ -167,6 +168,49 @@ elif command == "cancel":
         self.assertTrue(remote.completed_result_valid(job, manifest["input_sha256"]))
         (output / "bass.wav").write_bytes(b"corrupt")
         self.assertFalse(remote.completed_result_valid(job, manifest["input_sha256"]))
+
+    def colab_folder(self, runtime=None):
+        directory, manifest = self.seed_cache()
+        folder = self.root / "drive" / directory.name
+        folder.parent.mkdir()
+        os.replace(directory, folder)
+        manifest["runtime"] = runtime or {**worker.RUNTIME, "torch": "2.9.0+cu126", "ffmpeg": "4.4.2-0ubuntu0.22.04.1", "runner": "colab", "gpu": "Tesla T4"}
+        (folder / "manifest.json").write_text(json.dumps(manifest))
+        return folder
+
+    def run_import(self, folder, source=None):
+        command = [sys.executable, str(SCRIPT), "import", "--from", str(folder)] + (["--input", str(source)] if source else [])
+        return subprocess.run(command, env=self.env, text=True, capture_output=True, timeout=20)
+
+    def test_colab_result_imports_and_is_then_used_without_network(self):
+        folder = self.colab_folder()
+        completed = self.run_import(folder, self.source)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(json.loads(completed.stdout)["runner"], "colab")
+        completed = self.call()
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertTrue(json.loads(self.status.read_text())["cached"])
+        self.assertEqual(json.loads(self.result.read_text())["runtime"]["runner"], "colab")
+
+    def test_import_refuses_other_files_separators_and_corruption(self):
+        folder = self.colab_folder()
+        other = self.root / "other.wav"
+        other.write_bytes(self.source.read_bytes() + b"\x00\x00")
+        self.assertNotEqual(self.run_import(folder, other).returncode, 0)
+        (folder / "vocals.wav").write_bytes(b"corrupt")
+        self.assertNotEqual(self.run_import(folder).returncode, 0)
+        self.assertFalse((self.cache / folder.name / "manifest.json").exists())
+        for runtime in ({**worker.RUNTIME, "runner": "colab", "audio_separator": "0.40.0"}, {**worker.RUNTIME, "torch": "other"}):
+            with self.subTest(runtime=runtime):
+                shutil.rmtree(folder.parent)
+                folder = self.colab_folder(runtime)
+                self.assertNotEqual(self.run_import(folder).returncode, 0)
+
+    def test_ssh_results_still_require_the_exact_pinned_runtime(self):
+        manifest = json.loads((self.colab_folder() / "manifest.json").read_text())
+        with self.assertRaises(worker.WorkerError):
+            worker.validate_manifest(manifest, manifest["job_id"], manifest["input_sha256"])
+        worker.validate_manifest(manifest, manifest["job_id"], manifest["input_sha256"], allow_colab=True)
 
 
 if __name__ == "__main__":

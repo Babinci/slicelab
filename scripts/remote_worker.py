@@ -154,20 +154,117 @@ def cancel(path: Path) -> dict:
         return status(path)
 
 
+def runtime_versions() -> dict:
+    """Versions of the separation runtime, in the manifest's `runtime` shape (a missing package is recorded as such)."""
+    import importlib.metadata
+    import soundfile as sf
+    import torch
+
+    versions = {}
+    for name in ("audio-separator", "numpy", "scipy", "soundfile", "librosa", "soxr", "einops", "rotary-embedding-torch"):
+        try:
+            versions[name.replace("-", "_")] = importlib.metadata.version(name)
+        except importlib.metadata.PackageNotFoundError:
+            versions[name.replace("-", "_")] = "missing"
+    ffmpeg = subprocess.run(["ffmpeg", "-version"], check=True, capture_output=True, text=True, timeout=10).stdout.splitlines()[0].split()[2]
+    versions.update(torch=torch.__version__, libsndfile=sf.__libsndfile_version__, ffmpeg=ffmpeg, device="cuda")
+    return versions
+
+
+def run_recipe(source: Path, work_dir: Path, output_dir: Path, model_dir: Path, progress=lambda detail: None) -> tuple[dict, dict, tuple[int, int, int]]:
+    """The pinned four-stem recipe: BS-RoFormer, fp32, overlap 8, three-pass augmentation, 24-bit output at the
+    input's rate, channel count and length. Shared by the SSH GPU worker and the Colab notebook.
+    Returns (files, processing_gain, (sample_rate, channels, frames))."""
+    import numpy as np
+    import soundfile as sf
+    from audio_separator.separator import Separator
+
+    info = sf.info(source)
+    if info.frames <= 0 or info.samplerate <= 0 or info.channels not in (1, 2):
+        raise RuntimeError("Input must be a nonempty mono or stereo WAV file")
+    for folder in (work_dir, output_dir):
+        if folder.exists():
+            shutil.rmtree(folder)
+        folder.mkdir(parents=True)
+    model_input = work_dir / "model_input.wav"
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(source), "-map", "0:a:0", "-vn", "-ar", "44100", "-ac", "2", "-c:a", "pcm_f32le", str(model_input)], check=True, timeout=1800)
+    model_info = sf.info(model_input)
+    progress("Separating four stems on the GPU")
+
+    class PinnedSeparator(Separator):
+        def download_model_files(self, model_filename):
+            self.model_is_uvr_vip = False
+            return model_filename, "MDXC", "ZFTurbo BS-RoFormer", str(model_dir / MODEL), CONFIG
+
+    separator = PinnedSeparator(model_file_dir=str(model_dir), output_dir=str(work_dir), output_format="WAV", use_soundfile=True, normalization_threshold=1.0, sample_rate=44100, mdxc_params={"segment_size": 256, "override_model_segment_size": False, "batch_size": 1, "overlap": 8, "pitch_shift": 0})
+    separator.load_model(MODEL)
+    if str(separator.torch_device).split(":")[0] != "cuda":
+        raise RuntimeError("Separator did not select CUDA")
+    if separator.effective_precision != "fp32":
+        raise RuntimeError("Separator did not select full precision")
+    audio, model_rate = sf.read(model_input, dtype="float32", always_2d=True)
+    if model_rate != 44100 or audio.shape != (model_info.frames, 2) or not np.isfinite(audio).all():
+        raise RuntimeError("decoded model input is invalid")
+    peak = float(np.max(np.abs(audio)))
+    input_gain = 1.0 / peak if peak > 1.0 else 1.0
+    mix = audio.T.copy()
+    if input_gain != 1.0:
+        mix *= input_gain
+    del audio
+    engine = separator.model_instance
+    override = engine._use_model_segment_override(model_info.frames / 44100)
+    sources = engine.demix(mix, override_model_segment_size=override)
+    if not isinstance(sources, dict) or set(sources) != set(STEMS):
+        raise RuntimeError("model did not produce the required four named stems")
+    for pass_number, label in enumerate(("channel swap", "polarity inversion"), 2):
+        augmented = mix[::-1].copy() if label == "channel swap" else -mix
+        progress(f"Separating four stems on the GPU, pass {pass_number} of 3")
+        estimate = engine.demix(augmented, override_model_segment_size=override)
+        if not isinstance(estimate, dict) or set(estimate) != set(STEMS):
+            raise RuntimeError("augmentation did not produce the required four named stems")
+        for stem in STEMS:
+            if estimate[stem].shape != (2, model_info.frames) or sources[stem].shape != (2, model_info.frames):
+                raise RuntimeError(f"{stem} model output does not align with the model input")
+            if label == "channel swap":
+                sources[stem] += estimate[stem][::-1]
+            else:
+                sources[stem] -= estimate[stem]
+        del estimate, augmented
+    for stem in STEMS:
+        sources[stem] /= 3.0
+        if not np.isfinite(sources[stem]).all():
+            raise RuntimeError(f"{stem} model output contains invalid samples")
+    peak = max(float(np.max(np.abs(sources[stem]))) for stem in STEMS)
+    output_gain = 1.0 / peak if peak > 1.0 else 1.0
+    for stem in STEMS:
+        sf.write(work_dir / f"{stem}.wav", (sources[stem] * output_gain).T, 44100, subtype="FLOAT")
+    progress("Checking stem lengths and formats")
+    files = {}
+    for stem in STEMS:
+        raw = work_dir / f"{stem}.wav"
+        raw_info = sf.info(raw)
+        if raw_info.samplerate != 44100 or raw_info.channels != 2 or raw_info.frames != model_info.frames:
+            raise RuntimeError(f"{stem} model output does not align with the model input")
+        target = output_dir / f"{stem}.wav"
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(raw), "-af", f"aresample={info.samplerate},apad,atrim=end_sample={info.frames}", "-ac", str(info.channels), "-c:a", "pcm_s24le", str(target)], check=True, timeout=1800)
+        out_info = sf.info(target)
+        if (out_info.samplerate, out_info.channels, out_info.frames) != (info.samplerate, info.channels, info.frames):
+            raise RuntimeError(f"{stem} output format or frame count is incorrect")
+        files[stem] = {"filename": target.name, "sha256": sha256(target), "size": target.stat().st_size}
+    return files, {"input": input_gain, "output": output_gain}, (info.samplerate, info.channels, info.frames)
+
+
+PROVENANCE = {"author": "ZFTurbo", "release": "https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/tag/v1.0.12", "weight_license_clarification": "https://github.com/ZFTurbo/Music-Source-Separation-Training/issues/254", "augmentation": "https://github.com/ZFTurbo/Music-Source-Separation-Training/blob/main/utils/model_utils.py"}
+
+
 def work(path: Path, input_hash: str) -> None:
     def interrupted(_signum, _frame):
         raise InterruptedError("Separation was cancelled")
     signal.signal(signal.SIGTERM, interrupted)
     try:
-        import importlib.metadata
-        import numpy as np
-        import soundfile as sf
         import torch
-        from audio_separator.separator import Separator
 
-        versions = {name.replace("-", "_"): importlib.metadata.version(name) for name in ("audio-separator", "numpy", "scipy", "soundfile", "librosa", "soxr", "einops", "rotary-embedding-torch")}
-        ffmpeg = subprocess.run(["ffmpeg", "-version"], check=True, capture_output=True, text=True, timeout=10).stdout.splitlines()[0].split()[2]
-        versions.update(torch=torch.__version__, libsndfile=sf.__libsndfile_version__, ffmpeg=ffmpeg, device="cuda")
+        versions = runtime_versions()
         if versions != RUNTIME:
             raise RuntimeError(f"Remote runtime differs from the pinned recipe: {versions}")
         if not torch.cuda.is_available():
@@ -176,81 +273,10 @@ def work(path: Path, input_hash: str) -> None:
         source = path / "input.wav"
         if sha256(source) != input_hash:
             raise RuntimeError("remote input checksum changed")
-        info = sf.info(source)
-        if info.frames <= 0 or info.samplerate <= 0 or info.channels not in (1, 2):
-            raise RuntimeError("Input must be a nonempty mono or stereo WAV file")
-        work_dir = path / "work"
-        output_dir = path / "output"
-        for folder in (work_dir, output_dir):
-            if folder.exists():
-                shutil.rmtree(folder)
-            folder.mkdir()
-        model_input = work_dir / "model_input.wav"
-        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(source), "-map", "0:a:0", "-vn", "-ar", "44100", "-ac", "2", "-c:a", "pcm_f32le", str(model_input)], check=True, timeout=1800)
-        model_info = sf.info(model_input)
-        atomic_json(path / "status.json", {"state": "processing", "detail": "Separating four stems on the remote GPU"})
-
-        class PinnedSeparator(Separator):
-            def download_model_files(self, model_filename):
-                self.model_is_uvr_vip = False
-                return model_filename, "MDXC", "ZFTurbo BS-RoFormer", str(MODEL_DIR / MODEL), CONFIG
-
-        separator = PinnedSeparator(model_file_dir=str(MODEL_DIR), output_dir=str(work_dir), output_format="WAV", use_soundfile=True, normalization_threshold=1.0, sample_rate=44100, mdxc_params={"segment_size": 256, "override_model_segment_size": False, "batch_size": 1, "overlap": 8, "pitch_shift": 0})
-        separator.load_model(MODEL)
-        if str(separator.torch_device).split(":")[0] != "cuda":
-            raise RuntimeError("Separator did not select CUDA")
-        if separator.effective_precision != "fp32":
-            raise RuntimeError("Separator did not select full precision")
-        audio, model_rate = sf.read(model_input, dtype="float32", always_2d=True)
-        if model_rate != 44100 or audio.shape != (model_info.frames, 2) or not np.isfinite(audio).all():
-            raise RuntimeError("decoded model input is invalid")
-        peak = float(np.max(np.abs(audio)))
-        input_gain = 1.0 / peak if peak > 1.0 else 1.0
-        mix = audio.T.copy()
-        if input_gain != 1.0:
-            mix *= input_gain
-        del audio
-        engine = separator.model_instance
-        override = engine._use_model_segment_override(model_info.frames / 44100)
-        sources = engine.demix(mix, override_model_segment_size=override)
-        if not isinstance(sources, dict) or set(sources) != set(STEMS):
-            raise RuntimeError("model did not produce the required four named stems")
-        for pass_number, label in enumerate(("channel swap", "polarity inversion"), 2):
-            augmented = mix[::-1].copy() if label == "channel swap" else -mix
-            atomic_json(path / "status.json", {"state": "processing", "detail": f"Separating four stems on the remote GPU, pass {pass_number} of 3"})
-            estimate = engine.demix(augmented, override_model_segment_size=override)
-            if not isinstance(estimate, dict) or set(estimate) != set(STEMS):
-                raise RuntimeError("augmentation did not produce the required four named stems")
-            for stem in STEMS:
-                if estimate[stem].shape != (2, model_info.frames) or sources[stem].shape != (2, model_info.frames):
-                    raise RuntimeError(f"{stem} model output does not align with the model input")
-                if label == "channel swap":
-                    sources[stem] += estimate[stem][::-1]
-                else:
-                    sources[stem] -= estimate[stem]
-            del estimate, augmented
-        for stem in STEMS:
-            sources[stem] /= 3.0
-            if not np.isfinite(sources[stem]).all():
-                raise RuntimeError(f"{stem} model output contains invalid samples")
-        peak = max(float(np.max(np.abs(sources[stem]))) for stem in STEMS)
-        output_gain = 1.0 / peak if peak > 1.0 else 1.0
-        for stem in STEMS:
-            sf.write(work_dir / f"{stem}.wav", (sources[stem] * output_gain).T, 44100, subtype="FLOAT")
-        atomic_json(path / "status.json", {"state": "processing", "detail": "Checking stem lengths and formats"})
-        files = {}
-        for stem in STEMS:
-            raw = work_dir / f"{stem}.wav"
-            raw_info = sf.info(raw)
-            if raw_info.samplerate != 44100 or raw_info.channels != 2 or raw_info.frames != model_info.frames:
-                raise RuntimeError(f"{stem} model output does not align with the model input")
-            target = output_dir / f"{stem}.wav"
-            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(raw), "-af", f"aresample={info.samplerate},apad,atrim=end_sample={info.frames}", "-ac", str(info.channels), "-c:a", "pcm_s24le", str(target)], check=True, timeout=1800)
-            out_info = sf.info(target)
-            if (out_info.samplerate, out_info.channels, out_info.frames) != (info.samplerate, info.channels, info.frames):
-                raise RuntimeError(f"{stem} output format or frame count is incorrect")
-            files[stem] = {"filename": target.name, "sha256": sha256(target), "size": target.stat().st_size}
-        manifest = {"schema": 1, "worker_version": VERSION, "job_id": path.name, "input_sha256": input_hash, "model": MODEL, "model_sha256": MODEL_SHA256, "config_sha256": CONFIG_SHA256, "sample_rate": info.samplerate, "channels": info.channels, "frames": info.frames, "files": files, "runtime": versions, "settings": SETTINGS, "processing_gain": {"input": input_gain, "output": output_gain}, "provenance": {"author": "ZFTurbo", "release": "https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/tag/v1.0.12", "weight_license_clarification": "https://github.com/ZFTurbo/Music-Source-Separation-Training/issues/254", "augmentation": "https://github.com/ZFTurbo/Music-Source-Separation-Training/blob/main/utils/model_utils.py"}}
+        def progress(detail: str) -> None:
+            atomic_json(path / "status.json", {"state": "processing", "detail": detail.replace("on the GPU", "on the remote GPU")})
+        files, gains, (rate, channels, frames) = run_recipe(source, path / "work", path / "output", MODEL_DIR, progress)
+        manifest = {"schema": 1, "worker_version": VERSION, "job_id": path.name, "input_sha256": input_hash, "model": MODEL, "model_sha256": MODEL_SHA256, "config_sha256": CONFIG_SHA256, "sample_rate": rate, "channels": channels, "frames": frames, "files": files, "runtime": versions, "settings": SETTINGS, "processing_gain": gains, "provenance": PROVENANCE}
         atomic_json(path / "manifest.json", manifest)
         atomic_json(path / "status.json", {"state": "complete", "detail": "Four stems are ready"})
     except BaseException as error:

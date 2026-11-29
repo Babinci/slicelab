@@ -42,6 +42,24 @@ Pads have tuning, speed, gain, pan, filter, envelopes, reverse, loop, favorite p
 
 Separation runs on a GPU machine you can reach over SSH. SliceLab connects to the SSH alias `slicelab-gpu`: add a `Host slicelab-gpu` entry to `~/.ssh/config`, or set `SLICELAB_STEMS_HOST` to an existing alias before starting your DAW. The client and remote worker are ordinary Python scripts in `scripts/`. The pinned recipe uses BS-RoFormer, full precision, overlap 8, and three-pass augmentation. It verifies source identity, model/configuration hashes, output checksums, frame counts, channel counts, and processing gain before attaching results. Completed local caches work without the worker.
 
+### No GPU? Separate on a free Colab GPU
+
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Babinci/slicelab/blob/main/colab/slicelab_stems.ipynb)
+
+[`colab/slicelab_stems.ipynb`](colab/slicelab_stems.ipynb) runs the same pinned recipe (`scripts/colab_stems.py`,
+which calls the worker's own `run_recipe`) on a free Colab T4 GPU. Upload your tracks, or drop them into
+`MyDrive/SliceLab/inputs`. Each result is kept in `MyDrive/SliceLab/stems/<key>`, under the key SliceLab's cache uses,
+so a track is never separated twice. Bring a result into the plugin with:
+
+```bash
+python3 scripts/stem_worker.py import --from <downloaded key folder> --input <the WAV you load in SliceLab>
+```
+
+`import` checks the model and config hashes, the recipe settings, the separator version, every checksum and frame
+count. **SEPARATE** then uses the stems straight away, without a worker. Colab's torch and FFmpeg differ from the SSH
+worker's pins, so the manifest records them as `runner: colab`. Only the cache and `import` accept that runner; results
+fetched over SSH still need the exact pinned runtime.
+
 The repository does not contain model weights, credentials, or development recordings. The worker setup and actual model recipe are documented in [the separation report](docs/research/stem-implementation.md). An SSH alias alone does not install the remote inference environment. Separation can contain bleed and artifacts; no claim of perfect separation or a measured universal model winner is made.
 
 Native BPM and key estimation is included. A separately installed compatible S-KEY/Essentia analyzer can refine key detection in the background. See [analysis and memory behavior](docs/research/feature-completion.md).
