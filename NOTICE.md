@@ -8,4 +8,6 @@ Rubber Band Library 3.3.0 is pinned in `vendor/rubberband` and built into the pl
 
 The optional remote stem worker uses ZFTurbo's four-source BS-RoFormer checkpoint `model_bs_roformer_ep_17_sdr_9.6568.ckpt`. Credit for the checkpoint goes to ZFTurbo. Its [specific MIT grant and training-data qualification](https://github.com/ZFTurbo/Music-Source-Separation-Training/issues/254) are separate from the inference software's license. Weights are downloaded to a private cache and are not included in this source repository or VST3 bundle. The pinned model and configuration hashes are recorded by the worker.
 
-Serato Sample is the user's workflow reference. SliceLab is an independent implementation and is not affiliated with or endorsed by Serato. No Serato code, model, branding, or artwork is included.
+The optional background key refinement calls a separately installed analyzer built on S-KEY, the key-estimation model from Deezer Research (ICASSP 2025, https://arxiv.org/abs/2501.12907), and the Essentia library from the Music Technology Group, Universitat Pompeu Fabra (AGPL-3.0). Neither is included in this repository or the VST3 bundle; each keeps its own licence. The plug-in shows "S-KEY" only to name the analyzer that produced a result.
+
+SliceLab is an independent implementation. It is not affiliated with or endorsed by Serato or any other sampler vendor, and it contains no third-party sampler's code, models, branding, or artwork. Product names are trademarks of their owners.
