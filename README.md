@@ -4,7 +4,7 @@ An open-source sampling instrument for Linux VST3 and standalone use. SliceLab c
 
 SliceLab is an independent implementation inspired by sampling workflows. It contains no Serato code, branding, artwork, or models. It is not affiliated with Serato.
 
-Version 0.1.0 is a Linux testing build. The measured playback limits below remain part of its handoff.
+Version 0.1.1 is a Linux testing build. The measured playback limits below remain part of its handoff.
 
 ## Download
 

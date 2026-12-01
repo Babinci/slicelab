@@ -8,7 +8,7 @@ target_compile_options(SliceLabRubberBandAllocations PRIVATE -fno-builtin-malloc
 target_link_libraries(SliceLabRubberBandAllocations PRIVATE SliceLabRubberBand)
 
 juce_add_plugin(SliceLab
-    VERSION 0.1.0
+    VERSION 0.1.1
     COMPANY_NAME "SliceLab"
     COMPANY_WEBSITE "https://github.com/Babinci/slicelab"
     BUNDLE_ID "org.slicelab.instrument"

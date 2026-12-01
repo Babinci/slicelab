@@ -1,6 +1,6 @@
 {
   "plugin_name": "SliceLab",
-  "version": "v0.1.0",
+  "version": "v0.1.1",
   "current_phase": "code_complete",
   "ui_framework": "native-juce",
   "complexity_score": 5,

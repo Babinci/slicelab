@@ -21,7 +21,7 @@ if not binary.is_file():
 dirty = subprocess.check_output(['git', 'status', '--porcelain', '--untracked-files=normal'], cwd=root, text=True).strip()
 if dirty:
     raise SystemExit('Commit the complete audited source before packaging')
-version = '0.1.0'
+version = '0.1.1'
 destination = root / 'release' / f'SliceLab-{version}-linux-x86_64'
 if destination.exists():
     raise SystemExit(f'Package directory already exists: {destination}')
